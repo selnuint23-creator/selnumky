@@ -9,16 +9,16 @@ const { v4: uuidv4 } = require('uuid');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// Allow your GitHub Pages domain + localhost
-app.use(cors({
-  origin: true, // for development; restrict later if needed
-  credentials: true
-}));
+// ====== ADMIN CREDENTIALS ======
+const ADMIN_EMAIL = "marianneshenrie@gmail.com";
+const ADMIN_PASSWORD = "Deno@2026";
+const ADMIN_TOKEN = "selnu-admin-secret-token-2026";
+// ===============================
 
+app.use(cors({ origin: true }));
 app.use(express.json());
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
-// Ensure folders exist
 const dataDir = path.join(__dirname, 'data');
 const uploadsDir = path.join(__dirname, 'uploads');
 if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir);
@@ -27,6 +27,7 @@ if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir);
 const USERS_FILE = path.join(dataDir, 'users.json');
 const LOGINS_FILE = path.join(dataDir, 'logins.json');
 const UPLOADS_FILE = path.join(dataDir, 'uploads.json');
+const VERIFICATIONS_FILE = path.join(dataDir, 'verifications.json');
 
 function readJSON(file) {
   try {
@@ -41,7 +42,6 @@ function writeJSON(file, data) {
   fs.writeFileSync(file, JSON.stringify(data, null, 2));
 }
 
-// Multer config
 const storage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, uploadsDir),
   filename: (req, file, cb) => {
@@ -49,18 +49,29 @@ const storage = multer.diskStorage({
     cb(null, `\( {uuidv4()} \){ext}`);
   }
 });
+
 const upload = multer({
   storage,
-  limits: { fileSize: 8 * 1024 * 1024 }, // 8 MB
+  limits: { fileSize: 50 * 1024 * 1024 }, // 50MB for videos
   fileFilter: (req, file, cb) => {
-    if (file.mimetype.startsWith('image/')) cb(null, true);
-    else cb(new Error('Only images allowed'));
+    if (file.mimetype.startsWith('image/') || file.mimetype.startsWith('video/')) {
+      cb(null, true);
+    } else {
+      cb(new Error('Only images and videos allowed'));
+    }
   }
 });
 
+function requireAdmin(req, res, next) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || authHeader !== `Bearer ${ADMIN_TOKEN}`) {
+    return res.status(401).json({ message: 'Unauthorized. Please login as admin.' });
+  }
+  next();
+}
+
 // ========== ROUTES ==========
 
-// Apply
 app.post('/api/apply', async (req, res) => {
   try {
     const { fullName, age, email, password, phone, contentType, about } = req.body;
@@ -93,14 +104,13 @@ app.post('/api/apply', async (req, res) => {
     users.push(newUser);
     writeJSON(USERS_FILE, users);
 
-    res.json({ message: 'Application submitted successfully! Wait for approval.' });
+    res.json({ message: 'Application submitted successfully! Please sign in and complete verification.' });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Server error' });
   }
 });
 
-// Login
 app.post('/api/login', async (req, res) => {
   try {
     const { email, password } = req.body;
@@ -111,14 +121,13 @@ app.post('/api/login', async (req, res) => {
       return res.status(401).json({ message: 'Invalid email or password' });
     }
 
-    // Log the login
     const logins = readJSON(LOGINS_FILE);
     logins.unshift({
       email: user.email,
       time: new Date().toISOString(),
       ip: req.headers['x-forwarded-for'] || req.socket.remoteAddress || '-'
     });
-    writeJSON(LOGINS_FILE, logins.slice(0, 500)); // keep last 500
+    writeJSON(LOGINS_FILE, logins.slice(0, 500));
 
     res.json({
       message: 'Login successful',
@@ -134,12 +143,10 @@ app.post('/api/login', async (req, res) => {
   }
 });
 
-// Upload picture
+// Upload photo
 app.post('/api/upload', upload.single('photo'), (req, res) => {
   try {
-    if (!req.file) {
-      return res.status(400).json({ message: 'No file uploaded' });
-    }
+    if (!req.file) return res.status(400).json({ message: 'No file uploaded' });
 
     const email = req.body.email || 'unknown';
     const uploads = readJSON(UPLOADS_FILE);
@@ -162,12 +169,51 @@ app.post('/api/upload', upload.single('photo'), (req, res) => {
   }
 });
 
-// Admin endpoints (open for demo – protect later!)
-app.get('/api/admin/logins', (req, res) => {
+// Verification (Interview + Video)
+app.post('/api/verify', upload.single('video'), (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ message: 'Verification video is required' });
+
+    const { email, experience, comfort, reason } = req.body;
+
+    const verifications = readJSON(VERIFICATIONS_FILE);
+
+    const record = {
+      id: uuidv4(),
+      email: email || 'unknown',
+      experience: experience || '',
+      comfort: comfort || '',
+      reason: reason || '',
+      videoFilename: req.file.filename,
+      videoUrl: `\( {req.protocol}:// \){req.get('host')}/uploads/${req.file.filename}`,
+      time: new Date().toISOString()
+    };
+
+    verifications.unshift(record);
+    writeJSON(VERIFICATIONS_FILE, verifications);
+
+    res.json({ message: 'Verification submitted successfully! We will review it soon.' });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Verification failed' });
+  }
+});
+
+// ========== ADMIN ROUTES ==========
+
+app.post('/api/admin/login', (req, res) => {
+  const { email, password } = req.body;
+  if (email === ADMIN_EMAIL && password === ADMIN_PASSWORD) {
+    return res.json({ message: 'Admin login successful', token: ADMIN_TOKEN });
+  }
+  res.status(401).json({ message: 'Invalid admin email or password' });
+});
+
+app.get('/api/admin/logins', requireAdmin, (req, res) => {
   res.json(readJSON(LOGINS_FILE));
 });
 
-app.get('/api/admin/users', (req, res) => {
+app.get('/api/admin/users', requireAdmin, (req, res) => {
   const users = readJSON(USERS_FILE).map(u => {
     const { password, ...safe } = u;
     return safe;
@@ -175,11 +221,14 @@ app.get('/api/admin/users', (req, res) => {
   res.json(users);
 });
 
-app.get('/api/admin/uploads', (req, res) => {
+app.get('/api/admin/uploads', requireAdmin, (req, res) => {
   res.json(readJSON(UPLOADS_FILE));
 });
 
-// Health check
+app.get('/api/admin/verifications', requireAdmin, (req, res) => {
+  res.json(readJSON(VERIFICATIONS_FILE));
+});
+
 app.get('/', (req, res) => {
   res.json({ status: 'Selnu backend is running' });
 });
